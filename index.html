@@ -3732,12 +3732,14 @@ const STRINGS = {
     const end=t+dur+draw, rel=pad?.24:Math.min(.112,.036+dur*.2);
     const stop=end+5*rel, oscs=[], body=gn(G,0), sheen=gn(G,0);
     const hp=flt(G,'highpass',210,-2), lp=flt(G,'lowpass',7200,-3);
-    const dip=flt(G,'peaking',2100,.95,-1.7);
+    const dip=flt(G,'peaking',2010,.88,-1.85);
+    const shine=flt(G,'highshelf',4550,.7,pad?1.4:2.4);
     const side=(pan,bus)=>{
       const p=G.ctx.createStereoPanner();p.pan.value=pan;p.connect(bus);return p;
     };
     const desks=[side(-.12,body),side(-.78,body),side(.76,body),
-                 side(-.94,sheen),side(.9,sheen),side(.13,sheen)];
+                 side(-.91,sheen),side(.89,sheen),side(.08,sheen),
+                 side(-.39,sheen),side(.36,sheen)];
     const gain=.099/Math.sqrt(ms.length);
     // Stagger the partials of the high violins. Independent phases keep a
     // stack of fast attacks from turning into a single brassy transient.
@@ -3745,19 +3747,48 @@ const STRINGS = {
       G.highDesks=[.36,1.73].map(phase=>{
         const real=new Float32Array(33),imag=new Float32Array(33);
         for(let h=1;h<=32;h++){
-          const level=(h===1?1:h===2?.55:h===3?.28:h<6?.20:1.55/h)*Math.exp(-h/29);
+          const level=(h===1?1:h===2?.55:h===3?.28:h<6?.20:1.55/h)*Math.exp(-h/29)*(h>=5 && h<=12?1.16:1);
           real[h]=level*Math.cos(phase*h*h);
           imag[h]=level*Math.sin(phase*h*h);
         }
         return G.ctx.createPeriodicWave(real,imag);
       });
     }
+    // Two faint upper partials fall just above the harmonic series.
+    // Keep them near the same brightness as the melody changes registers.
+    const glint=gn(G,0);
+    const strength=(pad?.25:e.linked?.72:1)*e.v;
+    const rise=Math.min(pad?.23:.034,dur*.32);
+    glint.gain.setValueAtTime(0,t);
+    glint.gain.linearRampToValueAtTime(strength,t+rise);
+    glint.gain.setTargetAtTime(strength*.34,t+rise,.097);
+    glint.gain.setTargetAtTime(0,end,.047);
+    glint.connect(lp);
     for(const m of ms){
-      const f=mtof(m), air=Math.min(1,570/f)*(pad?.72:1);
+      const f=mtof(m), air=Math.min(1,710/f)*(pad?.66:1);
+      // Crossfade harmonics so a small pitch change never jumps in level.
+      const harmonic=4450/f, base=Math.max(4,Math.floor(harmonic));
+      for(let j=0;j<2;j++){
+        const h=base+j, k=h*Math.sqrt(1+.00013*Math.min(h*h,196));
+        const w=Math.cos(Math.min(1,Math.abs(h-harmonic))*Math.PI*.5);
+        if(w<.001 || k*f>G.nyq*.84)continue;
+        const at=t+.005+j*.006, o=osc(G,'sine',k*f,at,stop);
+        glideIn(o,{...e,m},k*f,at,.062);
+        o.detune.setValueAtTime(8+j*4,at);
+        o.detune.setTargetAtTime(j?3:-3,at,.064);
+        const g=gn(G,gain*.18*w), pan=G.ctx.createStereoPanner();
+        pan.pan.value=j?.47:-.47;
+        chain(o,g,pan,glint);done(o,g);
+      }
       const voices=[
-        ['triangle',1,-1,.65,0],['sawtooth',1,-12,.67,.005],
-        ['sawtooth',1,10,.67,.009],['sine',2,8,.75*air,.004],
-        ['sine',2,-7,.74*air,.011],['triangle',4,3,.26*air,.014]
+        ['triangle',1,-1,.65,0],['sawtooth',1,-12,.615,.005],
+        ['sawtooth',1,10,.615,.009],['sine',2,8,.89*air,.004],
+        ['sine',2,-7,.88*air,.011],['triangle',4,3,.41*air,.014],
+        // Inner pair projects the octave in mono as the wider desks bloom.
+        ['triangle',2,-3,.34*air,.007],['sine',2,4,.32*air,.019],
+        // A softer pair two octaves up, rolling off above the violin register.
+        ['triangle',4,-9,.31*air*Math.min(1,490/f),.023],
+        ['triangle',4,11,.32*air*Math.min(1,490/f),.032]
       ];
       voices.forEach(([type,k,det,v,lag],i)=>{
         const at=t+lag, o=osc(G,type,k*f,at,stop);
@@ -3770,11 +3801,23 @@ const STRINGS = {
           o.detune.linearRampToValueAtTime(det-3,t+dur);
           o.detune.linearRampToValueAtTime(det-(i>2?23:14),end+.045);
         }
-        const g=gn(G,gain*v);chain(o,g,desks[i]);done(o,g);oscs.push(o);
+        const g=gn(G,gain*v);chain(o,g,desks[i<8?i:i-5]);done(o,g);oscs.push(o);
       });
     }
-    vibrato(G,oscs,t,end,5.1,7,.14);
-    const att=Math.min(pad?.31:e.linked?.039:.066,dur*.36);
+    // Consume one random value, just like V5, keeping other instruments identical.
+    const drift=G.rnd()-.5;
+    const groups=[[0,1,7,9],[2,3,5],[4,6,8]];
+    groups.forEach((ids,j)=>{
+      const onset=t+[0,.027,.014][j], delay=pad?.20:.09+j*.027;
+      if(end<=onset+delay)return;
+      const lfo=osc(G,'sine',[4.64,5.19,5.78][j]+drift*.36,onset,stop), depth=gn(G,0);
+      depth.gain.setValueAtTime(0,onset+delay);
+      depth.gain.linearRampToValueAtTime([6.7,8.5,7.3][j],Math.min(end,onset+delay+.215));
+      lfo.connect(depth);
+      oscs.forEach((o,i)=>{if(ids.includes(i%10))depth.connect(o.detune);});
+      done(lfo,depth);
+    });
+    const att=Math.min(pad?.31:e.linked?.031:.053,dur*.36);
     const swell=Math.min(dur*.79,att+(pad?.49:.135));
     const env=(a,start,crest,sus,release)=>{
       a.gain.setValueAtTime(0,t);
@@ -3783,15 +3826,15 @@ const STRINGS = {
       a.gain.setTargetAtTime(sus*e.v,t+swell,.19);
       a.gain.setTargetAtTime(0,end,release);
     };
-    env(body,.78,.9,.81,rel);
-    env(sheen,.56,1.17,.92,rel*1.1);
-    lp.frequency.setValueAtTime(pad?3100:5400,t);
-    lp.frequency.exponentialRampToValueAtTime(Math.min(G.nyq,7800+e.v*1700),t+swell);
+    env(body,.735,.9,.81,rel);
+    env(sheen,pad?.56:.71,pad?1.11:1.21,pad?.91:1.02,rel*1.18);
+    lp.frequency.setValueAtTime(pad?3950:8500,t);
+    lp.frequency.exponentialRampToValueAtTime(Math.min(G.nyq,9000+e.v*1850),t+swell);
     lp.frequency.setTargetAtTime(3800,end,.085);
-    body.connect(hp);sheen.connect(hp);chain(hp,dip,lp,dst);
+    body.connect(hp);sheen.connect(hp);chain(hp,dip,shine,lp,dst);
     // A soft decorrelated after-sound confined to the high desks.
     if(!G.silverHalo){
-      G.silverHalo=gn(G,.33);
+      G.silverHalo=gn(G,.32);
       for(const [pan,seconds,rate] of [[-.94,.021,.47],[.94,.029,.63]]){
         const d=G.ctx.createDelay(.06), p=G.ctx.createStereoPanner();
         d.delayTime.value=seconds;p.pan.value=pan;
@@ -3804,7 +3847,7 @@ const STRINGS = {
     // Air lives above the pitched ensemble. A separate noise offset keeps
     // percussion and ornament random streams stable when switching patches.
     const hiss=G.ctx.createBufferSource();hiss.buffer=G.noise;hiss.loop=true;
-    const air=gn(G,0), pressure=(pad?.017:e.linked?.024:.042)*e.v;
+    const air=gn(G,0), pressure=(pad?.018:e.linked?.027:.048)*e.v;
     air.gain.setValueAtTime(0,t);
     air.gain.linearRampToValueAtTime(pressure,t+Math.min(.032,dur*.32));
     air.gain.setTargetAtTime(pressure*.41,t+Math.min(.04,dur*.4),.092);
@@ -4086,6 +4129,11 @@ const $ = id => document.getElementById(id);
 let SONG = null, EVENTS = null, ACTX = null, LIVE = null, PENDING = null;
 let playing = false, playStart = 0, nextStep = 0, schedTimer = null, rafId = null;
 let liveFill = null, pulseAmt = 0;
+// cueStep: where Play starts; loopIdx: section held by 'Loop current section';
+// loopWrap: keeps the visual clock on the old timeline until a scheduled loop jump is actually heard.
+let cueStep = 0, loopIdx = 0, loopWrap = null;
+const visStart = () => (loopWrap && ACTX.currentTime < loopWrap.at) ? loopWrap.old : playStart;
+const secIdxAt = gs => (SONG.secOfBar[Math.floor(Math.max(0, Math.min(gs, SONG.totalSteps - 1)) / SONG.spb)] || 0);
 const HIST = { list: [], idx: -1 };
 const ALPHA = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const randSeed = () => Array.from({ length: 6 }, () => ALPHA[Math.floor(Math.random() * ALPHA.length)]).join('');
@@ -4190,7 +4238,7 @@ function auditionPatch(tr) {
 
 function currentStep() {
   if (!playing || !ACTX || !SONG) return 0;
-  const elapsed = ACTX.currentTime - playStart; if (elapsed <= 0) return 0;
+  const elapsed = ACTX.currentTime - visStart(); if (elapsed <= 0) return 0;
   const target = elapsed / baseSd(SONG); let lo = 0, hi = SONG.totalSteps;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (SONG.cum[mid] < target) lo = mid + 1; else hi = mid; }
   return Math.min(SONG.totalSteps - 1, Math.max(0, lo - 1));
@@ -4198,7 +4246,7 @@ function currentStep() {
 function startPlay(fromStep = 0) {
   ensureCtx(); stopPlay(true);
   LIVE = buildGraph(ACTX, SONG);
-  playing = true; nextStep = fromStep;
+  playing = true; nextStep = fromStep; cueStep = fromStep; loopWrap = null; loopIdx = secIdxAt(fromStep);
   playStart = ACTX.currentTime + .06 - stepAt(SONG, fromStep);
   const sec = SONG.sections[SONG.secOfBar[Math.floor(fromStep / SONG.spb)] || 0];
   setEnergy(LIVE, ACTX.currentTime, sec.en, sec.en1, 2);
@@ -4216,7 +4264,7 @@ function stopPlay(silent) {
     } catch (e) {}
     LIVE = null;
   }
-  if (!silent) { $('play').textContent = '▶ Play'; $('play').classList.remove('on'); drawRoll(0); }
+  if (!silent) { $('play').textContent = '▶ Play'; $('play').classList.remove('on'); drawRoll(cueStep); updateNow(cueStep); }
 }
 
 function triggerLiveFill() {
@@ -4256,17 +4304,24 @@ function triggerLiveFill() {
 function scheduler() {
   if (!playing || !LIVE || !SONG) return;
   const ahead = ACTX.currentTime + .13;
-  while (nextStep < SONG.totalSteps) {
+  while (true) {
+    const looping = $('loopSec').checked && (!VID.on || VID.loop);
+    if (nextStep >= SONG.totalSteps && !looping) break;
+    let wrapped = false;
+    if (looping) {
+      // Loop the section that holds the playhead (set on Play/section click, tracked while loop is off).
+      const sec = SONG.sections[loopIdx];
+      const secStart = sec.start * SONG.spb, secEnd = Math.min(SONG.totalSteps, (sec.start + sec.bars) * SONG.spb);
+      if (nextStep >= secEnd || nextStep < secStart) {
+        const tEnd = playStart + (nextStep >= SONG.totalSteps ? SONG.cum[SONG.totalSteps] * baseSd(SONG) : stepAt(SONG, nextStep));
+        if (tEnd > ahead) break;
+        loopWrap = { at: tEnd, old: playStart };
+        playStart = tEnd - stepAt(SONG, secStart); nextStep = secStart; wrapped = true;
+      }
+    } else loopIdx = secIdxAt(nextStep);
     const t = playStart + stepAt(SONG, nextStep); if (t > ahead) break;
     const sd = stepSd(SONG, nextStep);
-    let wrapped = false;
-    if ($('loopSec').checked && !VID.on) {
-      const sec = SONG.sections[SONG.secOfBar[Math.floor((nextStep > 0 ? nextStep - 1 : 0) / SONG.spb)]];
-      const secEnd = (sec.start + sec.bars) * SONG.spb;
-      if (nextStep === secEnd) { const startS = sec.start * SONG.spb; playStart = t - stepAt(SONG, startS); nextStep = startS; wrapped = true; }
-    }
     if (PENDING && (nextStep >= PENDING.swapStep || wrapped)) commitPending();
-    if (wrapped) continue;
     const evs = (liveFill && nextStep >= liveFill.from && nextStep < liveFill.to) ? (liveFill.map.get(nextStep) || []) : EVENTS[nextStep];
     for (const e of evs) {
       playEvent(LIVE, e, t, sd);
@@ -4306,7 +4361,7 @@ function renderSongUI() {
     d.className = `sec t-${sec.type}`; d.style.flex = sec.bars; d.dataset.idx = idx;
     const iqaShort = sec.type === 'taqsim' ? 'rubato' : IQA[sec.iqa].name.replace(/\s*\(.*\)/, '');
     d.innerHTML = `<div class="ph"></div><div class="nm">${sec.name}</div><div class="br">${sec.bars}b · ${iqaShort}</div>`;
-    d.onclick = () => { const st = sec.start * s.spb; if (playing) startPlay(st); else { drawRoll(st); updateNow(st); } };
+    d.onclick = () => { const st = sec.start * s.spb; cueStep = st; loopIdx = idx; if (playing) startPlay(st); else { drawRoll(st); updateNow(st); } };
     mapEl.appendChild(d);
   });
 
@@ -4351,7 +4406,7 @@ function renderSongUI() {
   mst.querySelector('#fxRev').oninput = e => { FX.rev = +e.target.value; if (LIVE) LIVE.revWet.gain.setTargetAtTime(FX.rev * (SONG.S.mix.rev || 1) * .68, ACTX.currentTime, .03); };
   mst.querySelector('#fxDly').oninput = e => { FX.dly = +e.target.value; if (LIVE) LIVE.dlyWet.gain.setTargetAtTime(FX.dly * (SONG.S.mix.dly || 1) * .5, ACTX.currentTime, .03); };
   mixEl.appendChild(mst);
-  updateNow(0); drawRoll(0);
+  cueStep = 0; loopIdx = 0; updateNow(0); drawRoll(0);
 }
 
 function updateNow(gs) {
@@ -4423,7 +4478,7 @@ function drawRoll(curGs) {
 
 function drawLoop() {
   if (!playing) return;
-  const elapsed = Math.max(0, ACTX.currentTime - playStart), target = elapsed / baseSd(SONG);
+  const elapsed = Math.max(0, ACTX.currentTime - visStart()), target = elapsed / baseSd(SONG);
   let lo = 0, hi = SONG.totalSteps;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (SONG.cum[mid] < target) lo = mid + 1; else hi = mid; }
   const idx = Math.max(0, Math.min(SONG.totalSteps - 1, lo - 1));
@@ -4569,7 +4624,7 @@ function exportMIDI() {
 /* =====================================================================
    COMPACT 1280×720 STUDIO VIDEO EXPORT (H.264 MP4 + 128kbps AAC)
    ===================================================================== */
-const VID = { on: false, rec: null, chunks: [], cv: null, timer: null, dest: null, mime: '' };
+const VID = { on: false, loop: false, rec: null, chunks: [], cv: null, timer: null, dest: null, mime: '' };
 const VID_W = 1280, VID_H = 720;
 const SEC_COL = { taqsim: ['#12262A', '#67ECE1'], intro: ['#261E14', '#F2CE85'], A: ['#472E0E', '#FFE4A3'], B: ['#143F44', '#B4F6EF'], lazma: ['#291E3A', '#DFC9FF'], drums: ['#5B1630', '#FFC7D9'], C: ['#125853', '#D4FFF9'], finale: ['#7A4608', '#FFF3CC'] };
 function rrect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
@@ -4580,7 +4635,7 @@ function drawVideoFrame() {
   const g = VID.cv.getContext('2d'), W = VID_W, H = VID_H, s = SONG, spb = s.spb;
   let smoothGs = 0;
   if (playing && ACTX) {
-    const target = Math.max(0, ACTX.currentTime - playStart) / baseSd(s);
+    const target = Math.max(0, ACTX.currentTime - visStart()) / baseSd(s);
     let lo = 0, hi = s.totalSteps;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (s.cum[mid] < target) lo = mid + 1; else hi = mid; }
     const idx = Math.max(0, Math.min(s.totalSteps - 1, lo - 1));
@@ -4727,8 +4782,12 @@ async function exportVideo() {
   if (!mime) { flash('No supported video codec in this browser.'); return; }
   ensureCtx(); stopPlay();
   VID.cv = document.createElement('canvas'); VID.cv.width = VID_W; VID.cv.height = VID_H;
-  VID.mime = mime; VID.chunks = []; drawVideoFrame();
-  startPlay(0);
+  VID.mime = mime; VID.chunks = [];
+  // With "Loop current section" ticked, record only that section, looping until Stop Rec.
+  VID.loop = $('loopSec').checked;
+  const loopSecObj = VID.loop ? SONG.sections[loopIdx] : null;
+  drawVideoFrame();
+  startPlay(loopSecObj ? loopSecObj.start * SONG.spb : 0);
   VID.dest = ACTX.createMediaStreamDestination(); LIVE.master.connect(VID.dest);
   const stream = VID.cv.captureStream(24); stream.addTrack(VID.dest.stream.getAudioTracks()[0]);
   VID.rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1000000, audioBitsPerSecond: 128000 });
@@ -4736,13 +4795,13 @@ async function exportVideo() {
   VID.rec.onstop = () => {
     const ext = mime.startsWith('video/mp4') ? '.mp4' : '.webm';
     const blob = new Blob(VID.chunks, { type: mime.split(';')[0] });
-    const name = `MaqamOriental_${codeOf(SONG)}${ext}`;
+    const name = `MaqamOriental_${codeOf(SONG)}${loopSecObj ? '_loop-' + loopSecObj.name.replace(/[^\w]+/g, '') : ''}${ext}`;
     downloadBlob(blob, name); flash(`Video exported (${(blob.size / 1048576).toFixed(1)} MB): ${name}`);
   };
   VID.on = true; VID.rec.start(1000);
   VID.timer = setInterval(() => { drawVideoFrame(); if (!playing) finishVideo(); }, 1000 / 24);
   $('video').textContent = '■ Stop Rec'; $('video').classList.add('btn-new');
-  $('status').textContent = `Recording compact ${mime.startsWith('video/mp4') ? 'MP4 (AAC audio)' : 'WebM'} — keep tab visible (Stop Rec saves early).`;
+  $('status').textContent = `Recording compact ${mime.startsWith('video/mp4') ? 'MP4 (AAC audio)' : 'WebM'}${loopSecObj ? ` — looping "${loopSecObj.name}" until you press Stop Rec` : ' — keep tab visible (Stop Rec saves early)'}.`;
 }
 
 /* =====================================================================
@@ -4761,7 +4820,7 @@ function init() {
   const kSel = $('key');
   kSel.innerHTML = NOTE.map((nm, i) => `<option value="${i}">${nm}</option>`).join('');
 
-  $('play').onclick = () => playing ? stopPlay() : startPlay(0);
+  $('play').onclick = () => playing ? stopPlay() : startPlay(cueStep);
   $('newSong').onclick = () => newSong(false);
   $('newHook').onclick = () => variant('hook');
   $('newGroove').onclick = () => variant('groove');
@@ -4803,7 +4862,7 @@ function init() {
 
   window.addEventListener('keydown', e => {
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
-    if (e.code === 'Space') { e.preventDefault(); playing ? stopPlay() : startPlay(0); }
+    if (e.code === 'Space') { e.preventDefault(); playing ? stopPlay() : startPlay(cueStep); }
     else if (e.key === 'n' || e.key === 'N') newSong(false);
     else if (e.key === 'h' || e.key === 'H') variant('hook');
     else if (e.key === 'g' || e.key === 'G') variant('groove');
